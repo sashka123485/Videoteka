@@ -1,0 +1,23 @@
+{
+  "name": "videoteka-telegram-mini-app",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Telegram Mini App Videoteka — Node.js, PostgreSQL, Render and MEGA",
+  "main": "server.js",
+  "scripts": {
+    "start": "node scripts/migrate.js && node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.0.0",
+    "megajs": "^1.2.0",
+    "pg": "^8.13.1"
+  }
+}
