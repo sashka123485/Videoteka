@@ -1,3 +1,4 @@
+
 const express = require('express');
 const crypto = require('crypto');
 const config = require('../config');
@@ -10,6 +11,10 @@ const mega = require('../mega');
 const router = express.Router();
 router.use(telegramAuth);
 
+// ==========================================
+// ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
+// ==========================================
+
 function asPositiveInt(value) {
   const n = Number(value);
   return Number.isSafeInteger(n) && n > 0 ? n : null;
@@ -17,9 +22,12 @@ function asPositiveInt(value) {
 
 function normalizeHttpsUrl(value) {
   if (!value) return null;
+
   try {
     const url = new URL(String(value));
-    return url.protocol === 'https:' ? url.href.slice(0, 1000) : null;
+    return url.protocol === 'https:'
+      ? url.href.slice(0, 1000)
+      : null;
   } catch {
     return null;
   }
@@ -34,7 +42,9 @@ async function ensureCategory(db, categoryId) {
   );
 
   if (!q.rowCount) {
-    const e = new Error('Выбранная категория не найдена или скрыта.');
+    const e = new Error(
+      'Выбранная категория не найдена или скрыта.'
+    );
     e.status = 400;
     throw e;
   }
@@ -42,11 +52,16 @@ async function ensureCategory(db, categoryId) {
 
 function referralLink(telegramId) {
   if (!config.botUsername) return null;
+
   return `https://t.me/${config.botUsername}?start=ref_${telegramId}`;
 }
 
+function hasField(object, field) {
+  return Object.prototype.hasOwnProperty.call(object || {}, field);
+}
+
 // ==========================================
-// BOOTSTRAP — начальные данные приложения
+// BOOTSTRAP
 // ==========================================
 
 router.get('/bootstrap', async (req, res, next) => {
@@ -61,13 +76,31 @@ router.get('/bootstrap', async (req, res, next) => {
            c.title,
            c.cover_url,
            c.sort_order,
-           (
-             SELECT COUNT(*)::int
-             FROM videos v
-             WHERE v.category_id = c.id
-               AND v.status = 'published'
-           ) AS video_count
+           COALESCE(category_stats.video_count, 0)::int AS video_count
+
          FROM categories c
+
+         LEFT JOIN LATERAL (
+           WITH RECURSIVE category_tree(id) AS (
+             SELECT c.id
+
+             UNION
+
+             SELECT child.id
+             FROM categories child
+             JOIN category_tree tree
+               ON child.parent_id = tree.id
+             WHERE child.is_active = true
+           )
+
+           SELECT COUNT(*)::int AS video_count
+           FROM videos v
+           WHERE v.status = 'published'
+             AND v.category_id IN (
+               SELECT id FROM category_tree
+             )
+         ) category_stats ON true
+
          WHERE c.is_active = true
          ORDER BY c.sort_order, c.title`
       ),
@@ -92,6 +125,7 @@ router.get('/bootstrap', async (req, res, next) => {
 
     res.json({
       ok: true,
+
       user: req.user,
 
       isAdmin: config.adminIds.has(
@@ -146,34 +180,62 @@ router.get('/videos', async (req, res, next) => {
     const params = [req.user.id];
 
     let categoryFilter = '';
+    let searchFilter = '';
+    let extraFilter = '';
+
+    // Категории вместе с вложенными подкатегориями
 
     const categoryId = asPositiveInt(req.query.category_id);
 
     if (categoryId) {
       params.push(categoryId);
 
-      categoryFilter = `AND v.category_id IN (
-        WITH RECURSIVE tree AS (
-          SELECT id
-          FROM categories
-          WHERE id = $2 AND is_active = true
+      categoryFilter = `
+        AND v.category_id IN (
+          WITH RECURSIVE tree(id) AS (
+            SELECT id
+            FROM categories
+            WHERE id = $2
+              AND is_active = true
 
-          UNION ALL
+            UNION
 
-          SELECT c.id
-          FROM categories c
-          JOIN tree t ON c.parent_id = t.id
-          WHERE c.is_active = true
+            SELECT c.id
+            FROM categories c
+            JOIN tree t ON c.parent_id = t.id
+            WHERE c.is_active = true
+          )
+
+          SELECT id FROM tree
         )
-        SELECT id FROM tree
-      )`;
+      `;
     }
 
-    let extraFilter = '';
+    // Поиск по названию, описанию и категории
+
+    const search = String(req.query.search || '')
+      .trim()
+      .slice(0, 100);
+
+    if (search) {
+      params.push(`%${search}%`);
+
+      const searchParam = `$${params.length}`;
+
+      searchFilter = `
+        AND (
+          v.title ILIKE ${searchParam}
+          OR v.description ILIKE ${searchParam}
+          OR COALESCE(c.title, '') ILIKE ${searchParam}
+        )
+      `;
+    }
+
+    // Избранное
 
     if (req.query.collection === 'favorites') {
       extraFilter = `
-        AND EXISTS(
+        AND EXISTS (
           SELECT 1
           FROM favorites f
           WHERE f.user_id = $1
@@ -182,10 +244,12 @@ router.get('/videos', async (req, res, next) => {
       `;
     }
 
+    // Купленные видео и собственные видео
+
     if (req.query.collection === 'purchases') {
       extraFilter = `
         AND (
-          EXISTS(
+          EXISTS (
             SELECT 1
             FROM purchases p
             WHERE p.buyer_id = $1
@@ -213,7 +277,7 @@ router.get('/videos', async (req, res, next) => {
          c.id AS category_id,
 
          (
-           EXISTS(
+           EXISTS (
              SELECT 1
              FROM purchases p
              WHERE p.buyer_id = $1
@@ -222,14 +286,14 @@ router.get('/videos', async (req, res, next) => {
            OR v.uploader_id = $1
          ) AS is_owned,
 
-         EXISTS(
+         EXISTS (
            SELECT 1
            FROM favorites f
            WHERE f.user_id = $1
              AND f.video_id = v.id
          ) AS is_favorite,
 
-         EXISTS(
+         EXISTS (
            SELECT 1
            FROM likes l
            WHERE l.user_id = $1
@@ -237,10 +301,13 @@ router.get('/videos', async (req, res, next) => {
          ) AS is_liked
 
        FROM videos v
-       LEFT JOIN categories c ON c.id = v.category_id
+
+       LEFT JOIN categories c
+         ON c.id = v.category_id
 
        WHERE v.status = 'published'
        ${categoryFilter}
+       ${searchFilter}
        ${extraFilter}
 
        ORDER BY ${sort}
@@ -289,7 +356,7 @@ router.get('/videos/:id', async (req, res, next) => {
          c.title AS category_title,
 
          (
-           EXISTS(
+           EXISTS (
              SELECT 1
              FROM purchases p
              WHERE p.buyer_id = $1
@@ -298,14 +365,14 @@ router.get('/videos/:id', async (req, res, next) => {
            OR v.uploader_id = $2
          ) AS is_owned,
 
-         EXISTS(
+         EXISTS (
            SELECT 1
            FROM favorites f
            WHERE f.user_id = $1
              AND f.video_id = v.id
          ) AS is_favorite,
 
-         EXISTS(
+         EXISTS (
            SELECT 1
            FROM likes l
            WHERE l.user_id = $1
@@ -313,7 +380,9 @@ router.get('/videos/:id', async (req, res, next) => {
          ) AS is_liked
 
        FROM videos v
-       LEFT JOIN categories c ON c.id = v.category_id
+
+       LEFT JOIN categories c
+         ON c.id = v.category_id
 
        WHERE v.id = $3
          AND (
@@ -362,10 +431,12 @@ router.post('/bonus', async (req, res, next) => {
 
       if (last.rowCount) {
         const elapsed = Math.floor(
-          (Date.now() - new Date(last.rows[0].claimed_at).getTime()) / 1000
+          (Date.now() -
+            new Date(last.rows[0].claimed_at).getTime()) / 1000
         );
 
-        const secondsLeft = config.bonusIntervalSeconds - elapsed;
+        const secondsLeft =
+          config.bonusIntervalSeconds - elapsed;
 
         if (secondsLeft > 0) {
           const e = new Error('Бонус пока недоступен.');
@@ -381,12 +452,17 @@ router.post('/bonus', async (req, res, next) => {
       );
 
       await client.query(
-        'UPDATE users SET balance=balance+$2,updated_at=NOW() WHERE id=$1',
+        `UPDATE users
+         SET balance=balance+$2,
+             updated_at=NOW()
+         WHERE id=$1`,
         [req.user.id, config.bonusAmount]
       );
 
       await client.query(
-        `INSERT INTO transactions(user_id,amount,reason,details)
+        `INSERT INTO transactions(
+           user_id,amount,reason,details
+         )
          VALUES($1,$2,'bonus',$3)`,
         [
           req.user.id,
@@ -437,7 +513,10 @@ router.post('/videos/:id/view', async (req, res, next) => {
       );
 
       const exists = await client.query(
-        "SELECT id FROM videos WHERE id=$1 AND status='published'",
+        `SELECT id
+         FROM videos
+         WHERE id=$1
+           AND status='published'`,
         [videoId]
       );
 
@@ -477,7 +556,8 @@ router.post('/videos/:id/view', async (req, res, next) => {
         );
 
         await client.query(
-          'INSERT INTO video_views(user_id,video_id) VALUES($1,$2)',
+          `INSERT INTO video_views(user_id,video_id)
+           VALUES($1,$2)`,
           [req.user.id, videoId]
         );
       }
@@ -506,16 +586,25 @@ router.post('/videos/:id/purchase', async (req, res, next) => {
 
     const result = await transaction(async client => {
       const buyerQ = await client.query(
-        'SELECT id,balance FROM users WHERE id=$1 FOR UPDATE',
+        `SELECT id,balance
+         FROM users
+         WHERE id=$1
+         FOR UPDATE`,
         [req.user.id]
       );
 
       const videoQ = await client.query(
-        'SELECT id,uploader_id,status FROM videos WHERE id=$1 FOR UPDATE',
+        `SELECT id,uploader_id,status
+         FROM videos
+         WHERE id=$1
+         FOR UPDATE`,
         [videoId]
       );
 
-      if (!videoQ.rowCount || videoQ.rows[0].status !== 'published') {
+      if (
+        !videoQ.rowCount ||
+        videoQ.rows[0].status !== 'published'
+      ) {
         const e = new Error('Видео не найдено.');
         e.status = 404;
         throw e;
@@ -524,13 +613,18 @@ router.post('/videos/:id/purchase', async (req, res, next) => {
       const video = videoQ.rows[0];
 
       if (String(video.uploader_id) === String(req.user.id)) {
-        const e = new Error('Это ваше видео — оно доступно бесплатно.');
+        const e = new Error(
+          'Это ваше видео — оно доступно бесплатно.'
+        );
         e.status = 400;
         throw e;
       }
 
       const already = await client.query(
-        'SELECT id FROM purchases WHERE buyer_id=$1 AND video_id=$2',
+        `SELECT id
+         FROM purchases
+         WHERE buyer_id=$1
+           AND video_id=$2`,
         [req.user.id, videoId]
       );
 
@@ -540,7 +634,10 @@ router.post('/videos/:id/purchase', async (req, res, next) => {
         throw e;
       }
 
-      if (Number(buyerQ.rows[0].balance) < config.videoPrice) {
+      if (
+        Number(buyerQ.rows[0].balance) <
+        config.videoPrice
+      ) {
         const e = new Error(
           'Недостаточно конфеток. Получите бонус или пригласите друга.'
         );
@@ -549,29 +646,48 @@ router.post('/videos/:id/purchase', async (req, res, next) => {
       }
 
       await client.query(
-        'UPDATE users SET balance=balance-$2,updated_at=NOW() WHERE id=$1',
+        `UPDATE users
+         SET balance=balance-$2,
+             updated_at=NOW()
+         WHERE id=$1`,
         [req.user.id, config.videoPrice]
       );
 
       await client.query(
-        'UPDATE users SET balance=balance+$2,updated_at=NOW() WHERE id=$1',
+        `UPDATE users
+         SET balance=balance+$2,
+             updated_at=NOW()
+         WHERE id=$1`,
         [video.uploader_id, config.videoPrice]
       );
 
       await client.query(
-        `INSERT INTO purchases(video_id,buyer_id,author_id,price)
+        `INSERT INTO purchases(
+           video_id,buyer_id,author_id,price
+         )
          VALUES($1,$2,$3,$4)`,
-        [videoId, req.user.id, video.uploader_id, config.videoPrice]
+        [
+          videoId,
+          req.user.id,
+          video.uploader_id,
+          config.videoPrice
+        ]
       );
 
       await client.query(
-        'UPDATE videos SET purchase_count=purchase_count+1 WHERE id=$1',
+        `UPDATE videos
+         SET purchase_count=purchase_count+1
+         WHERE id=$1`,
         [videoId]
       );
 
       await client.query(
-        `INSERT INTO transactions(user_id,amount,reason,details)
-         VALUES($1,$2,'purchase',$3),($4,-$2,'sale',$3)`,
+        `INSERT INTO transactions(
+           user_id,amount,reason,details
+         )
+         VALUES
+           ($1,$2,'purchase',$3),
+           ($4,-$2,'sale',$3)`,
         [
           req.user.id,
           -config.videoPrice,
@@ -582,8 +698,10 @@ router.post('/videos/:id/purchase', async (req, res, next) => {
 
       const referral = await client.query(
         `UPDATE referrals
-         SET rewarded=true,rewarded_at=NOW()
-         WHERE invited_id=$1 AND rewarded=false
+         SET rewarded=true,
+             rewarded_at=NOW()
+         WHERE invited_id=$1
+           AND rewarded=false
          RETURNING inviter_id`,
         [req.user.id]
       );
@@ -592,12 +710,17 @@ router.post('/videos/:id/purchase', async (req, res, next) => {
         const inviterId = referral.rows[0].inviter_id;
 
         await client.query(
-          'UPDATE users SET balance=balance+$2,updated_at=NOW() WHERE id=$1',
+          `UPDATE users
+           SET balance=balance+$2,
+               updated_at=NOW()
+           WHERE id=$1`,
           [inviterId, config.referralReward]
         );
 
         await client.query(
-          `INSERT INTO transactions(user_id,amount,reason,details)
+          `INSERT INTO transactions(
+             user_id,amount,reason,details
+           )
            VALUES($1,$2,'referral',$3)`,
           [
             inviterId,
@@ -645,31 +768,62 @@ for (const kind of ['favorite', 'like']) {
         });
       }
 
-      const table = kind === 'favorite' ? 'favorites' : 'likes';
-      const db = requirePool();
+      const table = kind === 'favorite'
+        ? 'favorites'
+        : 'likes';
 
-      const exists = await db.query(
-        `SELECT 1 FROM ${table} WHERE user_id=$1 AND video_id=$2`,
-        [req.user.id, videoId]
-      );
+      const active = await transaction(async client => {
+        await client.query(
+          'SELECT id FROM users WHERE id=$1 FOR UPDATE',
+          [req.user.id]
+        );
 
-      if (exists.rowCount) {
-        await db.query(
-          `DELETE FROM ${table} WHERE user_id=$1 AND video_id=$2`,
+        const video = await client.query(
+          `SELECT id
+           FROM videos
+           WHERE id=$1
+             AND status='published'`,
+          [videoId]
+        );
+
+        if (!video.rowCount) {
+          const e = new Error('Видео не найдено.');
+          e.status = 404;
+          throw e;
+        }
+
+        const exists = await client.query(
+          `SELECT 1
+           FROM ${table}
+           WHERE user_id=$1
+             AND video_id=$2`,
           [req.user.id, videoId]
         );
-      } else {
-        await db.query(
+
+        if (exists.rowCount) {
+          await client.query(
+            `DELETE FROM ${table}
+             WHERE user_id=$1
+               AND video_id=$2`,
+            [req.user.id, videoId]
+          );
+
+          return false;
+        }
+
+        await client.query(
           `INSERT INTO ${table}(user_id,video_id)
            VALUES($1,$2)
            ON CONFLICT DO NOTHING`,
           [req.user.id, videoId]
         );
-      }
+
+        return true;
+      });
 
       res.json({
         ok: true,
-        active: !exists.rowCount
+        active
       });
     } catch (error) {
       next(error);
@@ -694,20 +848,40 @@ router.get('/profile', async (req, res, next) => {
       bonus
     ] = await Promise.all([
       db.query(
-        `SELECT v.id,v.title,v.cover_url,v.duration_seconds,p.created_at
+        `SELECT
+           v.id,
+           v.title,
+           v.cover_url,
+           v.duration_seconds,
+           p.created_at
+
          FROM purchases p
-         JOIN videos v ON v.id=p.video_id
+
+         JOIN videos v
+           ON v.id=p.video_id
+
          WHERE p.buyer_id=$1
+
          ORDER BY p.created_at DESC
          LIMIT 50`,
         [req.user.id]
       ),
 
       db.query(
-        `SELECT v.id,v.title,v.cover_url,f.created_at
+        `SELECT
+           v.id,
+           v.title,
+           v.cover_url,
+           f.created_at
+
          FROM favorites f
-         JOIN videos v ON v.id=f.video_id
-         WHERE f.user_id=$1 AND v.status='published'
+
+         JOIN videos v
+           ON v.id=f.video_id
+
+         WHERE f.user_id=$1
+           AND v.status='published'
+
          ORDER BY f.created_at DESC
          LIMIT 50`,
         [req.user.id]
@@ -721,11 +895,13 @@ router.get('/profile', async (req, res, next) => {
            v.cover_url,
            v.duration_seconds,
            v.file_size,
+
            c.title AS category_title,
+
            MAX(vv.viewed_at) AS viewed_at,
 
            (
-             EXISTS(
+             EXISTS (
                SELECT 1
                FROM purchases p
                WHERE p.buyer_id=$1
@@ -734,14 +910,14 @@ router.get('/profile', async (req, res, next) => {
              OR v.uploader_id=$1
            ) AS is_owned,
 
-           EXISTS(
+           EXISTS (
              SELECT 1
              FROM favorites f
              WHERE f.user_id=$1
                AND f.video_id=v.id
            ) AS is_favorite,
 
-           EXISTS(
+           EXISTS (
              SELECT 1
              FROM likes l
              WHERE l.user_id=$1
@@ -749,8 +925,12 @@ router.get('/profile', async (req, res, next) => {
            ) AS is_liked
 
          FROM video_views vv
-         JOIN videos v ON v.id=vv.video_id
-         LEFT JOIN categories c ON c.id=v.category_id
+
+         JOIN videos v
+           ON v.id=vv.video_id
+
+         LEFT JOIN categories c
+           ON c.id=v.category_id
 
          WHERE vv.user_id=$1
            AND v.status='published'
@@ -762,9 +942,16 @@ router.get('/profile', async (req, res, next) => {
       ),
 
       db.query(
-        `SELECT amount,reason,details,created_at
+        `SELECT
+           amount,
+           reason,
+           details,
+           created_at
+
          FROM transactions
+
          WHERE user_id=$1
+
          ORDER BY created_at DESC
          LIMIT 30`,
         [req.user.id]
@@ -774,13 +961,17 @@ router.get('/profile', async (req, res, next) => {
         `SELECT
            COUNT(*)::int AS invited,
            COUNT(*) FILTER (WHERE rewarded)::int AS rewarded
+
          FROM referrals
+
          WHERE inviter_id=$1`,
         [req.user.id]
       ),
 
       db.query(
-        'SELECT MAX(claimed_at) AS last_claim FROM bonus_claims WHERE user_id=$1',
+        `SELECT MAX(claimed_at) AS last_claim
+         FROM bonus_claims
+         WHERE user_id=$1`,
         [req.user.id]
       )
     ]);
@@ -791,13 +982,17 @@ router.get('/profile', async (req, res, next) => {
       ? Math.max(
           0,
           config.bonusIntervalSeconds -
-            Math.floor((Date.now() - new Date(last).getTime()) / 1000)
+            Math.floor(
+              (Date.now() - new Date(last).getTime()) / 1000
+            )
         )
       : 0;
 
     res.json({
       ok: true,
+
       user: req.user,
+
       purchases: purchases.rows,
       favorites: favorites.rows,
       history: history.rows,
@@ -844,7 +1039,7 @@ router.post('/videos/:id/stream-ticket', async (req, res, next) => {
          v.status,
 
          (
-           EXISTS(
+           EXISTS (
              SELECT 1
              FROM purchases p
              WHERE p.buyer_id=$1
@@ -858,7 +1053,10 @@ router.post('/videos/:id/stream-ticket', async (req, res, next) => {
       [req.user.id, videoId]
     );
 
-    if (!video.rowCount || video.rows[0].status !== 'published') {
+    if (
+      !video.rowCount ||
+      video.rows[0].status !== 'published'
+    ) {
       return res.status(404).json({
         ok: false,
         error: 'Видео не найдено.'
@@ -882,10 +1080,14 @@ router.post('/videos/:id/stream-ticket', async (req, res, next) => {
     );
 
     await db.query(
-      `INSERT INTO stream_tickets(token_hash,user_id,video_id,expires_at)
+      `INSERT INTO stream_tickets(
+         token_hash,user_id,video_id,expires_at
+       )
        VALUES($1,$2,$3,NOW()+INTERVAL '2 hours')`,
       [
-        crypto.createHash('sha256').update(token).digest('hex'),
+        crypto.createHash('sha256')
+          .update(token)
+          .digest('hex'),
         req.user.id,
         videoId
       ]
@@ -909,24 +1111,37 @@ router.get('/admin/overview', adminOnly, async (req, res, next) => {
   try {
     const db = requirePool();
 
-    const [users, videos, pending, categories, megaStatus] =
-      await Promise.all([
-        db.query('SELECT COUNT(*)::int AS count FROM users'),
+    const [
+      users,
+      videos,
+      pending,
+      categories,
+      megaStatus
+    ] = await Promise.all([
+      db.query(
+        'SELECT COUNT(*)::int AS count FROM users'
+      ),
 
-        db.query(
-          "SELECT COUNT(*)::int AS count FROM videos WHERE status='published'"
-        ),
+      db.query(
+        `SELECT COUNT(*)::int AS count
+         FROM videos
+         WHERE status='published'`
+      ),
 
-        db.query(
-          "SELECT COUNT(*)::int AS count FROM videos WHERE status='pending'"
-        ),
+      db.query(
+        `SELECT COUNT(*)::int AS count
+         FROM videos
+         WHERE status='pending'`
+      ),
 
-        db.query(
-          'SELECT COUNT(*)::int AS count FROM categories WHERE is_active=true'
-        ),
+      db.query(
+        `SELECT COUNT(*)::int AS count
+         FROM categories
+         WHERE is_active=true`
+      ),
 
-        mega.getMegaStatus()
-      ]);
+      mega.getMegaStatus()
+    ]);
 
     res.json({
       ok: true,
@@ -951,7 +1166,10 @@ router.get('/admin/overview', adminOnly, async (req, res, next) => {
 
 router.post('/admin/categories', adminOnly, async (req, res, next) => {
   try {
-    const title = String(req.body.title || '').trim().slice(0, 190);
+    const title = String(req.body.title || '')
+      .trim()
+      .slice(0, 190);
+
     const parentId = req.body.parent_id
       ? asPositiveInt(req.body.parent_id)
       : null;
@@ -974,11 +1192,21 @@ router.post('/admin/categories', adminOnly, async (req, res, next) => {
       });
     }
 
+    if (req.body.parent_id && !parentId) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Неверный ID родительской категории.'
+      });
+    }
+
     const db = requirePool();
 
     if (parentId) {
       const parent = await db.query(
-        'SELECT id FROM categories WHERE id=$1 AND is_active=true',
+        `SELECT id
+         FROM categories
+         WHERE id=$1
+           AND is_active=true`,
         [parentId]
       );
 
@@ -991,7 +1219,9 @@ router.post('/admin/categories', adminOnly, async (req, res, next) => {
     }
 
     const q = await db.query(
-      `INSERT INTO categories(parent_id,title,cover_url)
+      `INSERT INTO categories(
+         parent_id,title,cover_url
+       )
        VALUES($1,$2,$3)
        RETURNING id,parent_id,title,cover_url`,
       [parentId, title, coverUrl]
@@ -1021,26 +1251,61 @@ router.patch('/admin/categories/:id', adminOnly, async (req, res, next) => {
       });
     }
 
-    const title = String(req.body.title || '').trim().slice(0, 190);
+    const fields = [];
+    const params = [id];
 
-    const coverUrl = req.body.cover_url
-      ? normalizeHttpsUrl(req.body.cover_url)
-      : null;
+    if (hasField(req.body, 'title')) {
+      const title = String(req.body.title || '')
+        .trim()
+        .slice(0, 190);
 
-    if (req.body.cover_url && !coverUrl) {
+      if (!title) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Название категории не может быть пустым.'
+        });
+      }
+
+      params.push(title);
+      fields.push(`title=$${params.length}`);
+    }
+
+    if (hasField(req.body, 'cover_url')) {
+      const rawCover = String(req.body.cover_url || '').trim();
+      const coverUrl = rawCover
+        ? normalizeHttpsUrl(rawCover)
+        : null;
+
+      if (rawCover && !coverUrl) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Обложка должна быть HTTPS-ссылкой.'
+        });
+      }
+
+      params.push(coverUrl);
+      fields.push(`cover_url=$${params.length}`);
+    }
+
+    if (!fields.length) {
       return res.status(400).json({
         ok: false,
-        error: 'Обложка должна быть HTTPS-ссылкой.'
+        error: 'Нет полей для изменения.'
       });
     }
 
     const q = await requirePool().query(
       `UPDATE categories
-       SET title=COALESCE(NULLIF($2,''),title),
-           cover_url=$3
+       SET ${fields.join(', ')}
        WHERE id=$1
-       RETURNING id,title,cover_url`,
-      [id, title, coverUrl]
+       RETURNING
+         id,
+         parent_id,
+         title,
+         cover_url,
+         sort_order,
+         is_active`,
+      params
     );
 
     if (!q.rowCount) {
@@ -1075,21 +1340,25 @@ router.delete('/admin/categories/:id', adminOnly, async (req, res, next) => {
     }
 
     const q = await requirePool().query(
-      `WITH RECURSIVE descendants AS (
+      `WITH RECURSIVE descendants(id) AS (
          SELECT id
          FROM categories
          WHERE id=$1
 
-         UNION ALL
+         UNION
 
          SELECT c.id
          FROM categories c
-         JOIN descendants d ON c.parent_id=d.id
+         JOIN descendants d
+           ON c.parent_id=d.id
        )
 
        UPDATE categories
        SET is_active=false
-       WHERE id IN (SELECT id FROM descendants)
+       WHERE id IN (
+         SELECT id FROM descendants
+       )
+
        RETURNING id`,
       [id]
     );
@@ -1134,8 +1403,14 @@ router.get('/admin/mega-files', adminOnly, async (req, res, next) => {
 router.post('/admin/videos/import', adminOnly, async (req, res, next) => {
   try {
     const nodeId = String(req.body.node_id || '').trim();
-    const title = String(req.body.title || '').trim().slice(0, 255);
-    const description = String(req.body.description || '').trim().slice(0, 3000);
+
+    const title = String(req.body.title || '')
+      .trim()
+      .slice(0, 255);
+
+    const description = String(req.body.description || '')
+      .trim()
+      .slice(0, 3000);
 
     const coverUrl = req.body.cover_url
       ? normalizeHttpsUrl(req.body.cover_url)
@@ -1152,6 +1427,13 @@ router.post('/admin/videos/import', adminOnly, async (req, res, next) => {
       ? asPositiveInt(req.body.category_id)
       : null;
 
+    if (req.body.category_id && !categoryId) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Неверный ID категории.'
+      });
+    }
+
     const duration = Math.max(
       0,
       Math.min(86400, Number(req.body.duration_seconds) || 0)
@@ -1167,9 +1449,14 @@ router.post('/admin/videos/import', adminOnly, async (req, res, next) => {
     const file = await mega.findPublicFolderFile(nodeId);
 
     const extension =
-      String(file.name || '').toLowerCase().match(/\.([a-z0-9]{2,5})$/)?.[1] || '';
+      String(file.name || '')
+        .toLowerCase()
+        .match(/\.([a-z0-9]{2,5})$/)?.[1] || '';
 
-    if (!['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ogv'].includes(extension)) {
+    if (
+      !['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ogv']
+        .includes(extension)
+    ) {
       return res.status(400).json({
         ok: false,
         error: 'Выбранный файл не поддерживается как видео.'
@@ -1178,7 +1465,11 @@ router.post('/admin/videos/import', adminOnly, async (req, res, next) => {
 
     const size = Number(file.size || 0);
 
-    if (size < 1 || size > config.maxVideoBytes) {
+    if (
+      !Number.isSafeInteger(size) ||
+      size < 1 ||
+      size > config.maxVideoBytes
+    ) {
       return res.status(400).json({
         ok: false,
         error: 'Размер видео должен быть не больше 1 ГБ.'
@@ -1204,13 +1495,16 @@ router.post('/admin/videos/import', adminOnly, async (req, res, next) => {
          status,
          published_at
        )
+
        VALUES(
          $1,$2,$3,$4,$5,$6,$7,$8,$9,
          'public_folder',
          'published',
          NOW()
        )
+
        ON CONFLICT DO NOTHING
+
        RETURNING id,title,status`,
       [
         req.user.id,
@@ -1248,8 +1542,13 @@ router.post('/admin/videos/import', adminOnly, async (req, res, next) => {
 
 router.post('/admin/videos/link', adminOnly, async (req, res, next) => {
   try {
-    const title = String(req.body.title || '').trim().slice(0, 255);
-    const description = String(req.body.description || '').trim().slice(0, 3000);
+    const title = String(req.body.title || '')
+      .trim()
+      .slice(0, 255);
+
+    const description = String(req.body.description || '')
+      .trim()
+      .slice(0, 3000);
 
     const coverUrl = req.body.cover_url
       ? normalizeHttpsUrl(req.body.cover_url)
@@ -1266,6 +1565,13 @@ router.post('/admin/videos/link', adminOnly, async (req, res, next) => {
       ? asPositiveInt(req.body.category_id)
       : null;
 
+    if (req.body.category_id && !categoryId) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Неверный ID категории.'
+      });
+    }
+
     const megaUrl = String(req.body.mega_url || '').trim();
 
     const duration = Math.max(
@@ -1273,7 +1579,11 @@ router.post('/admin/videos/link', adminOnly, async (req, res, next) => {
       Math.min(86400, Number(req.body.duration_seconds) || 0)
     );
 
-    if (!title || !megaUrl || !isAllowedMegaUrl(megaUrl)) {
+    if (
+      !title ||
+      !megaUrl ||
+      !isAllowedMegaUrl(megaUrl)
+    ) {
       return res.status(400).json({
         ok: false,
         error: 'Нужны название и корректная HTTPS-ссылка на файл MEGA.'
@@ -1294,9 +1604,14 @@ router.post('/admin/videos/link', adminOnly, async (req, res, next) => {
     }
 
     const extension =
-      String(file.name || '').toLowerCase().match(/\.([a-z0-9]{2,5})$/)?.[1] || '';
+      String(file.name || '')
+        .toLowerCase()
+        .match(/\.([a-z0-9]{2,5})$/)?.[1] || '';
 
-    if (!['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ogv'].includes(extension)) {
+    if (
+      !['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ogv']
+        .includes(extension)
+    ) {
       return res.status(400).json({
         ok: false,
         error: 'Ссылка должна вести на видео MP4, M4V, MOV, WEBM, MKV, AVI или OGV.'
@@ -1307,10 +1622,16 @@ router.post('/admin/videos/link', adminOnly, async (req, res, next) => {
 
     await ensureCategory(db, categoryId);
 
-    if (Number(file.size || 0) > config.maxVideoBytes) {
+    const fileSize = Number(file.size || 0);
+
+    if (
+      !Number.isSafeInteger(fileSize) ||
+      fileSize < 1 ||
+      fileSize > config.maxVideoBytes
+    ) {
       return res.status(400).json({
         ok: false,
-        error: 'Видео превышает лимит 1 ГБ.'
+        error: 'Видео должно быть больше 0 байт и не превышать 1 ГБ.'
       });
     }
 
@@ -1329,13 +1650,16 @@ router.post('/admin/videos/link', adminOnly, async (req, res, next) => {
          status,
          published_at
        )
+
        VALUES(
          $1,$2,$3,$4,$5,$6,$7,$8,$9,
          'public_file',
          'published',
          NOW()
        )
+
        ON CONFLICT DO NOTHING
+
        RETURNING id,title,status`,
       [
         req.user.id,
@@ -1344,7 +1668,7 @@ router.post('/admin/videos/link', adminOnly, async (req, res, next) => {
         description,
         coverUrl,
         duration,
-        Number(file.size || 0),
+        fileSize,
         file.name || title,
         megaUrl
       ]
@@ -1374,7 +1698,11 @@ router.post('/admin/videos/upload', adminOnly, async (req, res, next) => {
   try {
     const size = Number(req.get('content-length'));
 
-    if (!Number.isSafeInteger(size) || size < 1 || size > config.maxVideoBytes) {
+    if (
+      !Number.isSafeInteger(size) ||
+      size < 1 ||
+      size > config.maxVideoBytes
+    ) {
       return res.status(400).json({
         ok: false,
         error: 'Размер файла должен быть от 1 байта до 1 ГБ.'
@@ -1385,7 +1713,9 @@ router.post('/admin/videos/upload', adminOnly, async (req, res, next) => {
 
     try {
       meta = JSON.parse(
-        decodeURIComponent(req.get('x-video-metadata') || '')
+        decodeURIComponent(
+          req.get('x-video-metadata') || ''
+        )
       );
     } catch {
       return res.status(400).json({
@@ -1394,8 +1724,13 @@ router.post('/admin/videos/upload', adminOnly, async (req, res, next) => {
       });
     }
 
-    const title = String(meta.title || '').trim().slice(0, 255);
-    const description = String(meta.description || '').trim().slice(0, 3000);
+    const title = String(meta.title || '')
+      .trim()
+      .slice(0, 255);
+
+    const description = String(meta.description || '')
+      .trim()
+      .slice(0, 3000);
 
     const coverUrl = meta.cover_url
       ? normalizeHttpsUrl(meta.cover_url)
@@ -1412,17 +1747,30 @@ router.post('/admin/videos/upload', adminOnly, async (req, res, next) => {
       ? asPositiveInt(meta.category_id)
       : null;
 
+    if (meta.category_id && !categoryId) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Неверный ID категории.'
+      });
+    }
+
     const duration = Math.max(
       0,
       Math.min(86400, Number(meta.duration_seconds) || 0)
     );
 
-    const filename = String(meta.filename || 'video.mp4').slice(0, 180);
+    const filename = String(meta.filename || 'video.mp4')
+      .slice(0, 180);
 
     const extension =
-      filename.toLowerCase().match(/\.([a-z0-9]{2,5})$/)?.[1] || '';
+      filename
+        .toLowerCase()
+        .match(/\.([a-z0-9]{2,5})$/)?.[1] || '';
 
-    if (!['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ogv'].includes(extension)) {
+    if (
+      !['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ogv']
+        .includes(extension)
+    ) {
       return res.status(400).json({
         ok: false,
         error: 'Поддерживаются MP4, M4V, MOV, WEBM, MKV, AVI и OGV.'
@@ -1461,12 +1809,14 @@ router.post('/admin/videos/upload', adminOnly, async (req, res, next) => {
          status,
          published_at
        )
+
        VALUES(
          $1,$2,$3,$4,$5,$6,$7,$8,$9,
          'account',
          'published',
          NOW()
        )
+
        RETURNING id,title,status`,
       [
         req.user.id,
@@ -1525,12 +1875,18 @@ router.get('/admin/videos', adminOnly, async (req, res, next) => {
          v.status,
          v.created_at,
          v.purchase_count,
+
          c.title AS category_title,
+
          u.telegram_id AS uploader_telegram_id
 
        FROM videos v
-       LEFT JOIN categories c ON c.id = v.category_id
-       JOIN users u ON u.id = v.uploader_id
+
+       LEFT JOIN categories c
+         ON c.id = v.category_id
+
+       JOIN users u
+         ON u.id = v.uploader_id
 
        ${where}
 
@@ -1549,6 +1905,148 @@ router.get('/admin/videos', adminOnly, async (req, res, next) => {
 });
 
 // ==========================================
+// АДМИНКА — РЕДАКТИРОВАНИЕ ВИДЕО
+// ==========================================
+
+router.patch('/admin/videos/:id', adminOnly, async (req, res, next) => {
+  try {
+    const id = asPositiveInt(req.params.id);
+
+    if (!id) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Неверный ID видео.'
+      });
+    }
+
+    const fields = [];
+    const params = [id];
+
+    if (hasField(req.body, 'title')) {
+      const title = String(req.body.title || '')
+        .trim()
+        .slice(0, 255);
+
+      if (!title) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Название видео не может быть пустым.'
+        });
+      }
+
+      params.push(title);
+      fields.push(`title=$${params.length}`);
+    }
+
+    if (hasField(req.body, 'description')) {
+      params.push(
+        String(req.body.description || '')
+          .trim()
+          .slice(0, 3000)
+      );
+
+      fields.push(`description=$${params.length}`);
+    }
+
+    if (hasField(req.body, 'cover_url')) {
+      const rawCover = String(req.body.cover_url || '').trim();
+      const coverUrl = rawCover
+        ? normalizeHttpsUrl(rawCover)
+        : null;
+
+      if (rawCover && !coverUrl) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Обложка должна быть HTTPS-ссылкой.'
+        });
+      }
+
+      params.push(coverUrl);
+      fields.push(`cover_url=$${params.length}`);
+    }
+
+    if (hasField(req.body, 'category_id')) {
+      const categoryId =
+        req.body.category_id === null ||
+        req.body.category_id === ''
+          ? null
+          : asPositiveInt(req.body.category_id);
+
+      if (
+        req.body.category_id !== null &&
+        req.body.category_id !== '' &&
+        !categoryId
+      ) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Неверный ID категории.'
+        });
+      }
+
+      await ensureCategory(requirePool(), categoryId);
+
+      params.push(categoryId);
+      fields.push(`category_id=$${params.length}`);
+    }
+
+    if (hasField(req.body, 'duration_seconds')) {
+      const duration = Number(req.body.duration_seconds);
+
+      if (
+        !Number.isSafeInteger(duration) ||
+        duration < 0 ||
+        duration > 86400
+      ) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Длительность должна быть от 0 до 86400 секунд.'
+        });
+      }
+
+      params.push(duration);
+      fields.push(`duration_seconds=$${params.length}`);
+    }
+
+    if (!fields.length) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Нет полей для изменения.'
+      });
+    }
+
+    const q = await requirePool().query(
+      `UPDATE videos
+       SET ${fields.join(', ')}
+       WHERE id=$1
+       RETURNING
+         id,
+         title,
+         description,
+         cover_url,
+         category_id,
+         duration_seconds,
+         file_size,
+         status`,
+      params
+    );
+
+    if (!q.rowCount) {
+      return res.status(404).json({
+        ok: false,
+        error: 'Видео не найдено.'
+      });
+    }
+
+    res.json({
+      ok: true,
+      video: q.rows[0]
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ==========================================
 // АДМИНКА — СТАТУС ВИДЕО
 // ==========================================
 
@@ -1557,7 +2055,10 @@ router.patch('/admin/videos/:id/status', adminOnly, async (req, res, next) => {
     const id = asPositiveInt(req.params.id);
     const status = req.body.status;
 
-    if (!id || !['published', 'rejected', 'pending'].includes(status)) {
+    if (
+      !id ||
+      !['published', 'rejected', 'pending'].includes(status)
+    ) {
       return res.status(400).json({
         ok: false,
         error: 'Неверные параметры.'
@@ -1567,11 +2068,15 @@ router.patch('/admin/videos/:id/status', adminOnly, async (req, res, next) => {
     const q = await requirePool().query(
       `UPDATE videos
        SET status=$2,
+
            published_at=CASE
-             WHEN $2='published' THEN COALESCE(published_at,NOW())
+             WHEN $2='published'
+               THEN COALESCE(published_at,NOW())
              ELSE published_at
            END
+
        WHERE id=$1
+
        RETURNING id,status`,
       [id, status]
     );
@@ -1636,6 +2141,7 @@ router.get('/admin/users', adminOnly, async (req, res, next) => {
          id,
          telegram_id,
          first_name,
+         last_name,
          username,
          balance,
          is_blocked,
@@ -1668,6 +2174,69 @@ router.get('/admin/users', adminOnly, async (req, res, next) => {
 });
 
 // ==========================================
+// АДМИНКА — БЛОКИРОВКА ПОЛЬЗОВАТЕЛЯ
+// ==========================================
+
+router.patch('/admin/users/:id/block', adminOnly, async (req, res, next) => {
+  try {
+    const id = asPositiveInt(req.params.id);
+
+    if (
+      !id ||
+      typeof req.body.is_blocked !== 'boolean'
+    ) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Укажите корректный ID и is_blocked: true или false.'
+      });
+    }
+
+    const db = requirePool();
+
+    const target = await db.query(
+      `SELECT id,telegram_id
+       FROM users
+       WHERE id=$1`,
+      [id]
+    );
+
+    if (!target.rowCount) {
+      return res.status(404).json({
+        ok: false,
+        error: 'Пользователь не найден.'
+      });
+    }
+
+    if (
+      config.adminIds.has(
+        String(target.rows[0].telegram_id)
+      )
+    ) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Нельзя блокировать администратора.'
+      });
+    }
+
+    const q = await db.query(
+      `UPDATE users
+       SET is_blocked=$2,
+           updated_at=NOW()
+       WHERE id=$1
+       RETURNING id,telegram_id,is_blocked`,
+      [id, req.body.is_blocked]
+    );
+
+    res.json({
+      ok: true,
+      user: q.rows[0]
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ==========================================
 // АДМИНКА — ИЗМЕНЕНИЕ БАЛАНСА
 // ==========================================
 
@@ -1678,7 +2247,9 @@ router.post('/admin/users/:id/balance', adminOnly, async (req, res, next) => {
 
     const reason = String(
       req.body.reason || 'Ручная корректировка'
-    ).trim().slice(0, 200);
+    )
+      .trim()
+      .slice(0, 200);
 
     if (
       !id ||
@@ -1694,7 +2265,10 @@ router.post('/admin/users/:id/balance', adminOnly, async (req, res, next) => {
 
     const result = await transaction(async client => {
       const u = await client.query(
-        'SELECT balance FROM users WHERE id=$1 FOR UPDATE',
+        `SELECT balance
+         FROM users
+         WHERE id=$1
+         FOR UPDATE`,
         [id]
       );
 
@@ -1704,19 +2278,28 @@ router.post('/admin/users/:id/balance', adminOnly, async (req, res, next) => {
         throw e;
       }
 
-      if (Number(u.rows[0].balance) + amount < 0) {
-        const e = new Error('Баланс не может быть отрицательным.');
+      if (
+        Number(u.rows[0].balance) + amount < 0
+      ) {
+        const e = new Error(
+          'Баланс не может быть отрицательным.'
+        );
         e.status = 400;
         throw e;
       }
 
       await client.query(
-        'UPDATE users SET balance=balance+$2 WHERE id=$1',
+        `UPDATE users
+         SET balance=balance+$2,
+             updated_at=NOW()
+         WHERE id=$1`,
         [id, amount]
       );
 
       await client.query(
-        `INSERT INTO transactions(user_id,amount,reason,details)
+        `INSERT INTO transactions(
+           user_id,amount,reason,details
+         )
          VALUES($1,$2,'admin_adjustment',$3)`,
         [id, amount, reason]
       );
