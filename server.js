@@ -35,6 +35,19 @@ app.use(express.static(path.join(__dirname,'public'),{maxAge:config.nodeEnv==='p
 
 const apiLimiter=rateLimit({windowMs:60*1000,limit:120,standardHeaders:'draft-7',legacyHeaders:false,message:{ok:false,error:'Слишком много запросов. Попробуйте чуть позже.'}});
 const webhookLimiter=rateLimit({windowMs:60*1000,limit:300,standardHeaders:'draft-7',legacyHeaders:false});
+// Liveness endpoint for external uptime monitors. Keep this independent
+// from PostgreSQL/MEGA so temporary dependency outages do not look like a
+// dead Node.js process. Incoming requests also count as activity on Render.
+app.get('/health/live',(req,res)=>{
+  res.status(200).json({
+    ok:true,
+    service:'videoteka',
+    status:'alive',
+    uptimeSeconds:Math.floor(process.uptime()),
+    timestamp:new Date().toISOString()
+  });
+});
+
 app.get('/health',async(req,res)=>{
   let dbStatus='not_configured';
   if(pool){try{await pool.query('SELECT 1');dbStatus='ok';app.locals.dbReady=true;}catch(error){dbStatus='error';app.locals.dbReady=false;}}
