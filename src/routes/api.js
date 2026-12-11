@@ -2125,10 +2125,10 @@ router.patch('/admin/videos/:id/status', adminOnly, async (req, res, next) => {
 
     const q = await requirePool().query(
       `UPDATE videos
-       SET status=$2,
+       SET status=$2::varchar(30),
 
            published_at=CASE
-             WHEN $2='published'
+             WHEN $3::boolean
                THEN COALESCE(published_at,NOW())
              ELSE published_at
            END
@@ -2136,7 +2136,7 @@ router.patch('/admin/videos/:id/status', adminOnly, async (req, res, next) => {
        WHERE id=$1
 
        RETURNING id,status`,
-      [id, status]
+      [id, status, status === 'published']
     );
 
     if (!q.rowCount) {
