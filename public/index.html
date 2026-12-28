@@ -1,0 +1,539 @@
+
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#11131a">
+  <title>Видеотека</title>
+  <link rel="stylesheet" href="/style.css?v=4">
+  <link rel="stylesheet" href="/theme.css?v=4">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark"><svg viewBox="0 0 24 24" width="15" height="15" fill="#fff" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z"/></svg></span>
+        <span>Видеотека</span>
+      </div>
+
+      <div class="top-actions">
+        <button class="bonus-top" id="bonusTopButton" type="button">🎁</button>
+        <button class="balance-pill" id="balancePill" type="button">
+          <span>🍬</span>
+          <b id="balanceValue">—</b>
+          <span>＋</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="mainContent">
+
+      <section id="loadingScreen" class="center-state">
+        <div class="loader-logo"><span></span></div>
+        <p>Загружаем Видеотеку…</p>
+      </section>
+
+      <section id="notTelegramScreen" class="center-state hidden">
+        <div class="empty-icon">📲</div>
+        <h1>Откройте Видеотеку в Telegram</h1>
+        <p>Запустите бота и нажмите кнопку «Открыть Видеотеку».</p>
+      </section>
+
+      <!-- ГЛАВНАЯ -->
+      <section id="catalogScreen" class="screen hidden">
+
+        <div class="welcome-panel">
+          <p class="eyebrow">ГЛАВНАЯ</p>
+          <h1 id="welcomeTitle">Добро пожаловать в Видеотеку 🍬</h1>
+
+          <p class="welcome-description">
+            <span>📂 <b id="genreCount">0</b> жанров</span>
+            <span>🎞 <b id="videoCount">0</b> видео в каталоге</span>
+            <span>💾 <b id="storageCount">0 ГБ</b> контента</span>
+          </p>
+
+          <p class="welcome-tagline">
+            🍭 Покупай интересные видео за конфетки!
+          </p>
+        </div>
+
+        <div class="toolbar category-toolbar">
+          <div>
+            <h2>Жанры</h2>
+            <p class="muted" id="catalogCount">Выбери категорию</p>
+          </div>
+          <button class="text-button" id="showAllGenres" type="button">
+            Все жанры ›
+          </button>
+        </div>
+
+        <div class="category-wrap">
+          <div id="categoryBreadcrumb" class="category-breadcrumb"></div>
+          <div id="categoryChips" class="category-chips"></div>
+        </div>
+
+        <div id="categoryVideoSection" class="category-video-section hidden">
+          <div class="toolbar">
+            <div>
+              <h2 id="catalogHeading">Видео</h2>
+              <p class="muted" id="videoSectionCount">Выбранный раздел</p>
+            </div>
+
+            <select id="sortSelect" aria-label="Сортировка">
+              <option value="new">Новые</option>
+              <option value="popular">Популярные</option>
+              <option value="purchases">Чаще покупают</option>
+              <option value="long">Длинные</option>
+              <option value="short">Короткие</option>
+            </select>
+          </div>
+
+          <div id="videoGrid" class="video-grid"></div>
+
+          <div id="catalogEmpty" class="empty-state hidden">
+            <div class="empty-icon">🎞️</div>
+            <b>Пока здесь пусто</b>
+            <span>Новые видео появятся после добавления администратором.</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ВИДЕОТЕКА -->
+      <section id="favoritesScreen" class="screen hidden">
+        <div class="section-heading">
+          <p class="eyebrow">СОХРАНЁННОЕ</p>
+          <h1>Видеотека</h1>
+        </div>
+
+        <div id="favoritesGrid" class="video-grid"></div>
+
+        <div id="favoritesEmpty" class="empty-state hidden">
+          <div class="empty-icon">🎬</div>
+          <b>Пока ничего нет</b>
+          <span>Здесь появятся ваши сохранённые видео.</span>
+        </div>
+      </section>
+
+      <!-- ПРОФИЛЬ -->
+      <section id="profileScreen" class="screen hidden">
+
+        <div class="section-heading">
+          <p class="eyebrow">ВАШ АККАУНТ</p>
+          <h1>Профиль</h1>
+        </div>
+
+        <div class="profile-card">
+          <div class="avatar" id="profileAvatar">V</div>
+
+          <div class="profile-main">
+            <b id="profileName">Пользователь</b>
+            <span id="profileUsername" class="muted">Telegram</span>
+          </div>
+
+          <div class="profile-balance">
+            <span>🍬</span>
+            <b id="profileBalance">—</b>
+            <small>конфеток</small>
+          </div>
+        </div>
+
+        <div class="action-card">
+          <div>
+            <b>Бонус каждые 2 часа</b>
+            <p class="muted">Забирайте +2 конфетки.</p>
+          </div>
+
+          <button id="bonusButton" class="primary-button">
+            🎁 Получить бонус
+          </button>
+
+          <small id="bonusStatus" class="muted"></small>
+        </div>
+
+        <div class="action-card referral-card">
+          <div>
+            <b>Приглашайте друзей</b>
+            <p class="muted">
+              Получайте +4 конфетки за приглашённого друга
+              после его первой покупки.
+            </p>
+          </div>
+
+          <div class="referral-stats">
+            <div>
+              <b id="refInvited">0</b>
+              <span>приглашено</span>
+            </div>
+
+            <div>
+              <b id="refRewarded">0</b>
+              <span>с наградой</span>
+            </div>
+          </div>
+
+          <button id="copyReferral" class="secondary-button">
+            Скопировать ссылку
+          </button>
+        </div>
+
+        <div class="list-section">
+          <div class="list-heading">
+            <h2>Мои покупки</h2>
+            <span id="purchaseCount" class="muted">0</span>
+          </div>
+          <div id="purchaseList" class="compact-list"></div>
+        </div>
+
+        <div class="list-section">
+          <div class="list-heading">
+            <h2>Недавно смотрели</h2>
+          </div>
+          <div id="historyList" class="compact-list"></div>
+        </div>
+
+        <div class="list-section">
+          <div class="list-heading">
+            <h2>История конфеток</h2>
+          </div>
+          <div id="transactionList" class="transaction-list"></div>
+        </div>
+      </section>
+
+      <!-- ЕЩЁ -->
+      <section id="moreScreen" class="screen hidden">
+
+        <div class="section-heading">
+          <p class="eyebrow">РАЗДЕЛЫ</p>
+          <h1>Ещё</h1>
+        </div>
+
+        <div class="more-grid">
+
+          <button class="more-card" id="openFavorites">
+            <span class="more-icon">▣</span>
+            <b>Видеотека</b>
+            <small>Купленные видео, избранное и история просмотров.</small>
+            <span class="more-arrow">›</span>
+          </button>
+
+          <button class="more-card hidden" id="adminNav" data-screen="admin">
+            <span class="more-icon">♢</span>
+            <b>Модерация</b>
+            <small>Проверка видео, управление жанрами и пользователями.</small>
+            <span class="more-arrow">›</span>
+          </button>
+
+        </div>
+
+        <div class="admin-block user-submit-block">
+          <h2>Предложить своё видео</h2>
+          <p class="muted">Видео до 1 ГБ попадёт на проверку. В общий каталог оно попадёт только после одобрения администратора.</p>
+          <form id="userSubmissionForm" class="stack-form">
+            <label>Название<input name="title" maxlength="255" required></label>
+            <label>Жанр<select name="category_id" id="submissionCategory" class="categorySelect"><option value="">Без жанра</option></select></label>
+            <label>Описание<textarea name="description" rows="2" maxlength="3000"></textarea></label>
+            <label>Обложка (HTTPS, необязательно)<input name="cover_url" type="url"></label>
+            <label>Длительность в секундах<input name="duration_seconds" type="number" min="0" max="86400" value="0"></label>
+            <label>Видео-файл<input name="file" type="file" accept="video/*,.mkv,.avi" required></label>
+            <button class="primary-button" type="submit">Отправить на проверку</button>
+            <div class="progress-track hidden" id="submissionProgressTrack"><div id="submissionProgressBar"></div></div>
+            <p class="form-message" id="submissionMessage"></p>
+          </form>
+          <div class="list-heading"><h2>Мои заявки</h2><button class="text-button" id="refreshSubmissions" type="button">Обновить</button></div>
+          <div id="mySubmissionsList" class="admin-list"><p class="muted">Заявок пока нет.</p></div>
+        </div>
+      </section>
+
+      <!-- АДМИН-ПАНЕЛЬ -->
+      <section id="adminScreen" class="screen hidden">
+
+        <div class="section-heading">
+          <p class="eyebrow">УПРАВЛЕНИЕ</p>
+          <h1>Админ-панель</h1>
+        </div>
+
+        <div class="admin-stats" id="adminStats"></div>
+
+        <div class="admin-block">
+          <div class="list-heading">
+            <h2>Telegram-бот</h2>
+            <span id="webhookState" class="status-pill">Проверка</span>
+          </div>
+
+          <p class="muted">Управление Webhook.</p>
+
+          <div class="button-row">
+            <button class="primary-button" id="setWebhookButton">
+              Установить webhook
+            </button>
+            <button class="secondary-button" id="checkWebhookButton">
+              Проверить
+            </button>
+          </div>
+
+          <p id="webhookMessage" class="form-message"></p>
+        </div>
+
+        <div class="admin-block">
+          <h2>Категории</h2>
+
+          <form id="categoryForm" class="stack-form">
+            <label>
+              Название
+              <input name="title" maxlength="190" required>
+            </label>
+
+            <label>
+              Родительская категория
+              <select name="parent_id" id="parentCategory">
+                <option value="">Главная категория</option>
+              </select>
+            </label>
+
+            <label>
+              Ссылка на обложку
+              <input name="cover_url" type="url">
+            </label>
+
+            <button class="primary-button" type="submit">
+              Добавить категорию
+            </button>
+
+            <p class="form-message" id="categoryFormMessage"></p>
+          </form>
+
+          <div id="adminCategoryList" class="admin-list"></div>
+        </div>
+
+        <div class="admin-block">
+          <div class="list-heading">
+            <h2>Общая папка MEGA</h2>
+            <button class="text-button" id="refreshMegaFiles">
+              Показать файлы
+            </button>
+          </div>
+
+          <p class="muted">
+            Настройте MEGA_PUBLIC_FOLDER_URL в Render.
+          </p>
+
+          <div id="megaFilesList" class="admin-list">
+            <p class="muted">Список ещё не загружен.</p>
+          </div>
+        </div>
+
+        <div class="admin-block">
+          <h2>Добавить видео по ссылке MEGA</h2>
+
+          <form id="megaLinkForm" class="stack-form">
+            <label>
+              Название
+              <input name="title" maxlength="255" required>
+            </label>
+
+            <label>
+              Категория
+              <select name="category_id" class="categorySelect">
+                <option value="">Без категории</option>
+              </select>
+            </label>
+
+            <label>
+              Описание
+              <textarea name="description" rows="2"></textarea>
+            </label>
+
+            <label>
+              Обложка
+              <input name="cover_url" type="url">
+            </label>
+
+            <label>
+              Длительность в секундах
+              <input name="duration_seconds" type="number" min="0" value="0">
+            </label>
+
+            <label>
+              Ссылка на MEGA-файл
+              <input name="mega_url" type="url" required>
+            </label>
+
+            <button class="primary-button" type="submit">
+              Добавить в каталог
+            </button>
+
+            <p class="form-message" id="megaLinkMessage"></p>
+          </form>
+        </div>
+
+        <div class="admin-block">
+          <h2>Загрузить видео в MEGA</h2>
+
+          <p class="muted" id="megaUploadHelp">
+            Загрузка администратора до 5 ГБ.
+          </p>
+
+          <form id="uploadForm" class="stack-form">
+            <label>
+              Название
+              <input name="title" maxlength="255" required>
+            </label>
+
+            <label>
+              Категория
+              <select name="category_id" class="categorySelect">
+                <option value="">Без категории</option>
+              </select>
+            </label>
+
+            <label>
+              Описание
+              <textarea name="description" rows="2"></textarea>
+            </label>
+
+            <label>
+              Обложка
+              <input name="cover_url" type="url">
+            </label>
+
+            <label>
+              Длительность
+              <input name="duration_seconds" type="number" min="0" value="0">
+            </label>
+
+            <label>
+              Видео-файл
+              <input name="file" type="file" accept="video/*,.mkv,.avi" required>
+            </label>
+
+            <button class="primary-button" type="submit">
+              Загрузить видео
+            </button>
+
+            <div class="progress-track hidden" id="uploadProgressTrack">
+              <div id="uploadProgressBar"></div>
+            </div>
+
+            <p class="form-message" id="uploadMessage"></p>
+          </form>
+        </div>
+
+        <div class="admin-block">
+          <div class="list-heading">
+            <h2>Заявки на проверку</h2>
+            <button class="text-button" id="refreshPendingVideos" type="button">Обновить</button>
+          </div>
+          <div id="pendingVideoList" class="admin-list"><p class="muted">Загрузка заявок…</p></div>
+        </div>
+
+        <div class="admin-block">
+          <div class="list-heading">
+            <h2>Видео в каталоге</h2>
+            <button class="text-button" id="refreshAdminVideos">
+              Обновить
+            </button>
+          </div>
+
+          <div id="adminVideoList" class="admin-list"></div>
+        </div>
+
+        <div class="admin-block">
+          <h2>Изменить баланс пользователя</h2>
+
+          <form id="balanceForm" class="stack-form">
+            <label>
+              Telegram ID
+              <input name="telegram_id" inputmode="numeric" required>
+            </label>
+
+            <label>
+              Изменение баланса
+              <input name="amount" type="number" step="1" required>
+            </label>
+
+            <label>
+              Причина
+              <input name="reason" maxlength="200" value="Корректировка администратором">
+            </label>
+
+            <button class="secondary-button" type="submit">
+              Изменить баланс
+            </button>
+
+            <p class="form-message" id="balanceMessage"></p>
+          </form>
+        </div>
+
+      </section>
+    </main>
+
+    <!-- НИЖНЯЯ НАВИГАЦИЯ -->
+    <nav class="bottom-nav hidden" id="bottomNav" aria-label="Навигация">
+
+      <button data-screen="catalog" class="nav-item active">
+        <span><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></svg></span>
+        <small>Главная</small>
+      </button>
+
+      <button data-screen="profile" class="nav-item">
+        <span><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8.5" r="3.6"/><path d="M4.8 20c.6-3.7 3.5-5.8 7.2-5.8s6.6 2.1 7.2 5.8"/></svg></span>
+        <small>Профиль</small>
+      </button>
+
+      <button data-screen="more" class="nav-item">
+        <span><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8"/></svg></span>
+        <small>Ещё</small>
+      </button>
+
+    </nav>
+  </div>
+
+  <!-- ВИДЕОПЛЕЕР -->
+  <div id="videoModal" class="modal hidden" role="dialog" aria-modal="true">
+
+    <div class="modal-backdrop" data-close-modal></div>
+
+    <div class="player-sheet">
+
+      <div class="modal-top">
+        <button class="icon-button" id="closePlayer">✕</button>
+        <span class="player-label">ВИДЕО</span>
+        <button class="icon-button" id="playerFavorite">♡</button>
+      </div>
+
+      <div class="player-frame" id="playerFrame">
+        <video id="videoPlayer" controls playsinline preload="metadata"></video>
+
+        <div id="lockedOverlay" class="locked-overlay">
+          <div class="lock-icon">🔒</div>
+          <b>Видео доступно после покупки</b>
+          <span>Откройте полный просмотр за 1 конфетку</span>
+          <button id="purchaseButton" class="purchase-overlay-button">
+            🍬 Купить за 1
+          </button>
+        </div>
+      </div>
+
+      <div class="player-details">
+        <div>
+          <h2 id="playerTitle">Название видео</h2>
+          <p id="playerMeta" class="muted"></p>
+        </div>
+
+        <button id="playerLike" class="like-button">♡ Нравится</button>
+
+        <p id="playerDescription" class="player-description"></p>
+        <p id="playerMessage" class="form-message"></p>
+      </div>
+
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="/app.js?v=4"></script>
+</body>
+</html>
